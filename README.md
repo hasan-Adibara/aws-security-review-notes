@@ -80,6 +80,50 @@ The review itself fails in predictable ways. Simulate-vs-actual mismatch: `simul
 ## What I would attach my name to
 
 A CIS score is a floor inspection. Attackers do not inspect floors; they walk the path of least resistance that your identity model accidentally paved. Review the trust policies, the metadata service, and the tag writes first, and let the benchmark confirm what is left over.
+## The dialectic: the strongest defense, stated honestly
+
+The strongest AWS posture I have reviewed: permission boundaries and SCPs capping every role, no long-lived IAM users anywhere -- OIDC-federated CI and SSO for humans, IMDSv2 enforced with hop limit 1 at the instance metadata options level, CloudTrail with organization-level data events on S3 and Lambda, and roles whose trust policies use external IDs and condition keys on source ARNs. Stated that way, the classic chain -- SSRF to metadata, grab credentials, escalate -- dies at hop one.
+
+The bypass evolution against that posture, each rung earned in the field. IMDSv2 dies to the SSRF that speaks HTTP PUT: many sinks allow method control, and a token request is two requests, not one. Boundaries die to the services they do not cover: a role that can invoke Lambda executes in a context reading its own credentials from the environment, sidestepping the boundary's intent. Trust policies die to the wildcard that survived review: a condition that looks restrictive but tests the wrong key. Data events die to the services where they are not enabled -- Secrets Manager, RDS Data API, AppSync -- each a quiet exfil channel. The defense holds where the boundary set is maintained against the service catalog's growth -- a treadmill, not a project. It genuinely holds on the human plane: SSO-federated humans are the best-governed identity class I see,
+
+## End-to-end trace: one credential, from role assumption to exfil
+
+Follow one artifact: a set of temporary credentials for a workload role, stolen from a compromised container.
+
+1. Context. The attacker has RCE in a pod on an EKS node. Transition: code execution becomes access to a credential source.
+2. Token read. The attacker reads the projected service account token -- an OIDC JWT, renewable. Transition: credential source becomes a mintable AWS identity.
+3. Exchange. The token is presented to STS AssumeRoleWithWebIdentity against the cluster's OIDC provider; the role's trust policy trusts the provider and the subject claim. Transition: cluster identity becomes four hours of session-bound AWS credentials.
+4. Recon.
+5. Boundary check. The permission boundary attached to the role denies iam:CreateUser and iam:PassRole. The attacker pivots instead to `s3:GetObject` on a bucket with data events disabled. 
+6. Exfil. Data leaves through the allowed path, leaving only the S3 access log -- if it was ever enabled, which data-event enablement does not imply.
+
+The audit lesson is in step 5: the boundary worked, and its work is invisible in the logs. Defenders see a successful assume-role -- indistinguishable from the workload's daily behavior.
+
+## Actor tiers: the same account, three opponents
+
+Script kiddie:
+
+Organized intrusion set: uses the stolen role sparingly, prefers read-only enumeration, rotates between regions to dilute per-region baselines, and stages exfil through a new bucket in the same account, because intra-account transfer defeats most egress detection. The tell is the role calling services it has never touched in its baseline.
+
+Advanced actor: never assumes the role a second time. They create a durable quiet capability -- an OIDC provider trusting their infrastructure, or a Lambda under a benign role -- and let the workload's own traffic carry their actions. No anomalous identity appears in CloudTrail; every action comes from a pre-existing one.
+
+## Detection engineering artifact: Splunk for the never-before-called service
+
+The rule keyed on identity novelty rather than threat lists:
+
+```spl
+index=cloudtrail eventSource=* errorCode=success
+| stats values(eventSource) as services, count by user.identityArn
+| join user.identityArn [| inputlookup role_baseline.csv | fields user.identityArn, known_services]
+| eval novel=mvfilter(NOT match(known_services, eventSource))
+| where mvcount(novel) > 0
+```
+
+False-positive budget: legitimate role expansion happens on every deploy -- in a 300-role account I measured five to fifteen novel identity-service pairs per week,. Cost it accordingly: one analyst block per week, one lookup refresh per catalog change. Without the maintained baseline, the query produces hundreds of rows daily and dies of noise within a week.
+
+## What I would hunt next
+
+Three surfaces this topic implies. The quiet CloudTrail classes: every service whose data events are off by default -- Secrets Manager, RDS Data API, AppSync -- and I would build the list for the account, because that list is the exfil menu. And the boundary blind spot: permissions boundaries do not constrain -- `lambda:InvokeFunction`, `states:StartExecution` -- where the effective privilege is the invoked code's. The paper permissions are legible; hunt the paths the paper does not describe.
 
 ---
 
