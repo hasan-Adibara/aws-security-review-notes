@@ -1,0 +1,29 @@
+# Lab: AWS IAM trust-policy audit
+# Scope: audit exports from YOUR OWN sandbox AWS account. The POC is
+# read-only and runs offline against its embedded fixtures.
+#
+# Fastest path (no AWS account needed):
+#   python3 v5-poc/aws-security-review-notes-poc.py
+#   -> SUMMARY: 4 findings (2 HIGH) ... exit 1
+#
+# Live variant against your sandbox account (20 min):
+#   1. Create two throwaway roles in a personal account:
+#        aws iam create-role --role-name deploy-role \
+#          --assume-role-policy-document '{"Statement":[{"Effect":"Allow",
+#          "Principal":{"AWS":"*"},"Action":"sts:AssumeRole"}]}'
+#      (repeat for a partner-root trust without ExternalId)
+#   2. Export and audit:
+#        aws iam list-roles > roles.json
+#        aws ec2 describe-launch-templates > lts.json
+#      Then point the POC's ROLES / LAUNCH_TEMPLATES dicts at the parsed
+#      export (same JSON shapes) and re-run.
+#
+# Placeholder service keeps the compose file valid; the audit itself is
+# offline by design -- it must never need credentials to prove the point.
+services:
+  audit-runner:
+    image: python:3.12-alpine
+    working_dir: /app
+    volumes:
+      - ../v5-poc:/app:ro
+    command: python aws-security-review-notes-poc.py
